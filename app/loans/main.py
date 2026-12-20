@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import date
+import logging
 import os
 import requests
 
@@ -36,30 +37,47 @@ def consultar_emprestimos():
 def verificar_emprestimos_ativos():
     return [l for l in fake_db_loans if l["ativo"]]
 
+DEMO = os.getenv("LOANS_DEMO") == "1"
+logger = logging.getLogger(__name__)
+
+
+def consultar_disponibilidade(book_id: int):
+    try:
+        resp = requests.get(f"{BOOKS_SERVICE_URL}/books/{book_id}", timeout=5)
+        if resp.status_code == 404:
+            raise HTTPException(404, "Livro não encontrado")
+        if resp.status_code != 200:
+            raise HTTPException(503, "Catálogo indisponível")
+        disponivel = resp.json()["disponivel"]
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(503, "Não foi possível consultar o catálogo") from exc
+    if disponivel is False:
+        raise HTTPException(400, "Livro já emprestado")
+    if disponivel is not True:
+        raise HTTPException(503, "Disponibilidade desconhecida")
+
+
+def atualizar_catalogo(loan_id: int, book_id: int, disponivel: bool):
+    try:
+        resp = requests.put(
+            f"{BOOKS_SERVICE_URL}/books/{book_id}",
+            json={"disponivel": disponivel},
+            timeout=5,
+        )
+        if resp.status_code == 200 and resp.json()["disponivel"] is disponivel:
+            return
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        logger.warning("Falha de comunicação durante a atualização do catálogo")
+    logger.error("Conferir catálogo: empréstimo=%s livro=%s disponível=%s",
+                 loan_id, book_id, disponivel)
+    raise HTTPException(503, "Atualização não confirmada. Confira o catálogo antes de repetir.")
+
+
 @app.post("/loans", response_model=Loan, status_code=201)
 def registrar_emprestimo(loan_in: LoanCreate):
-    # 1. Verificar se o livro existe e esta disponivel
-    try:
-        resp = requests.get(f"{BOOKS_SERVICE_URL}/books/{loan_in.book_id}", timeout=5)
-        if resp.status_code != 200:
-            raise HTTPException(status_code=404, detail="Livro nao encontrado no acervo")
-        
-        book = resp.json()
-        if not book.get("disponivel", True):
-            raise HTTPException(status_code=400, detail="Livro ja esta emprestado")
-            
-        # 2. Marcar livro como INDISPONIVEL no outro microsservico (Integracao)
-        update_resp = requests.put(
-            f"{BOOKS_SERVICE_URL}/books/{loan_in.book_id}", 
-            json={"disponivel": False},
-            timeout=5
-        )
-        if update_resp.status_code != 200:
-            raise HTTPException(status_code=500, detail="Falha ao atualizar status do livro")
-            
-    except requests.RequestException:
-        # Fallback para modo isolado (demonstracao sem rede docker ativa)
-        pass
+    if not DEMO:
+        consultar_disponibilidade(loan_in.book_id)
+        atualizar_catalogo(loan_in.id, loan_in.book_id, False)
 
     new_loan = {
         "id": loan_in.id,
@@ -79,15 +97,8 @@ def registrar_devolucao(loan_id: int):
             if not loan["ativo"]:
                 raise HTTPException(status_code=400, detail="Emprestimo ja foi devolvido")
             
-            # Atualizar livro para DISPONIVEL novamente
-            try:
-                requests.put(
-                    f"{BOOKS_SERVICE_URL}/books/{loan['book_id']}", 
-                    json={"disponivel": True},
-                    timeout=5
-                )
-            except requests.RequestException:
-                pass
+            if not DEMO:
+                atualizar_catalogo(loan_id, loan["book_id"], True)
 
             loan["ativo"] = False
             loan["data_devolucao"] = str(date.today())
