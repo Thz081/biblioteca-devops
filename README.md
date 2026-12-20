@@ -107,3 +107,22 @@ O desenvolvimento seguiu uma abordagem incremental com commits realizados cobrin
 - **Scrum Master:** Organização da estrutura, diagramas e planejamento da entrega.
 - **Desenvolvedor:** Implementação dos microsserviços em FastAPI, endpoints e Dockerfiles.
 - **DevOps / DevSecOps:** Criação dos scripts Terraform, playbooks Ansible, compose e documentação de segurança.
+
+## Confirmação de empréstimos
+
+O serviço usa o catálogo por padrão. Para demonstrar apenas a lista em memória, inicie o serviço de empréstimos com `LOANS_DEMO=1`. Esse modo ignora o catálogo e não verifica a disponibilidade dos livros.
+
+Em caso de HTTP 503 durante uma atualização, o catálogo pode ter recebido a mudança mesmo sem responder. Confira o identificador do livro e do empréstimo nos logs, consulte `GET /books/{id}` e compare com `GET /loans/active`. Antes de repetir, confirme com o operador se houve movimentação física e corrija a disponibilidade no catálogo se necessário. Uma devolução sem confirmação mantém o empréstimo ativo. A lista de demonstração é perdida ao reiniciar o serviço.
+
+### Testes locais com Python 3.11
+
+Em um ambiente virtual, na raiz, execute:
+
+```bash
+python -m pip install -r app/loans/requirements.txt
+python -m compileall -q app
+docker compose config --quiet
+python -m unittest discover -s tests
+```
+
+A suíte simula o catálogo e não precisa de containers em execução.
